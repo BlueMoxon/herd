@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: read-all
+
+jobs:
+  secret-scan:
+    name: Secret & Vulnerability Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Trivy filesystem + secret scan
+        uses: aquasecurity/trivy-action@0.35.0
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          scanners: 'vuln,secret'
+          severity: 'HIGH,CRITICAL'
+          exit-code: '1'
+          ignore-unfixed: true
+
+      - name: TruffleHog secret scan
+        uses: trufflesecurity/trufflehog@main
+        with:
+          args: --no-update --only-verified file://./
+
+  lint:
+    name: Lint & Validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check for TODO/FIXME — HARD FAIL
+        run: |
+          found=$(grep -rn "TODO\|FIXME" --include="*.md" --include="*.py" --include="*.sh" --exclude-dir=docs . || true)
+          if [ -n "$found" ]; then
+            echo "::error::Found TODO/FIXME entries — resolve or convert to issues before merging"
+            echo "$found"
+            exit 1
+          fi
+          echo "No TODOs/FIXMEs found"
+
+  pr-title:
+    name: PR Title Check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: amannn/action-semantic-pull-request@v5
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          types: |
+            feat
+            fix
+            perf
+            refactor
+            docs
+            chore
+            ci
+            test
+            style
+            build
+          requireScope: false
+
+  ci-complete:
+    name: CI Complete
+    runs-on: ubuntu-latest
+    if: always()
+    needs: [secret-scan, lint, pr-title]
+    steps:
+      - name: Check all jobs
+        env:
+          SECRET_RESULT: ${{ needs.secret-scan.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
+          TITLE_RESULT: ${{ needs.pr-title.result }}
+        run: |
+          echo "secret-scan: $SECRET_RESULT"
+          echo "lint: $LINT_RESULT"
+          echo "pr-title: $TITLE_RESULT"
+          for result in "$SECRET_RESULT" "$LINT_RESULT"; do
+            if [[ "$result" != "success" ]]; then
+              echo "::error::CI failed — one or more required jobs did not succeed"
+              exit 1
+            fi
+          done
+          if [[ "$TITLE_RESULT" != "success" && "$TITLE_RESULT" != "skipped" ]]; then
+            echo "::error::PR title check failed"
+            exit 1
+          fi
+          echo "All CI checks passed"
